@@ -15819,37 +15819,53 @@ document.body.appendChild(twstyle);
 </script>
 <script>
 /* ============================================================================
-   Dotriacontant 4x8 patch for Our World of Text / brailleoctant.com — v2
+   Dotriacontant 4x8 patch for Our World of Text / brailleoctant.com — v3
    ----------------------------------------------------------------------------
    Singles: index i 0..31 <-> bit (0x80000000 >>> i) <-> U+1BF60 + i
    grid row-major 8x4: i = r*4 + c
      U+1BF60 = 0x80000000 r0c0 … U+1BF7F = 0x00000001 r7c3
    Example: U+1BF60 + U+1BF61 = 0xC0000000 = Block Dotriacontant-12
 
-   Combining: a run of 2+ consecutive base chars in ONE tile row renders as
+   Finals (single-char shortcuts — the fix for the 32-chars-for-one-cell
+   bloat / "2-infinity chars" problem):
+     U+1BF80 = 0xFFFFFFFE = full block with square bit 0 missing (dot 32 off)
+     U+1BF81 = 0xFFFFFFFF = full block
+   stringFromMask/b48 emit these as ONE char instead of 31/32 dots.
+   Finals are standalone: they never merge into runs; dot runs stop at finals.
+
+   Combining: a run of 2+ consecutive DOT chars in ONE tile row renders as
    ONE combined cell (bitwise OR) in the run's first cell; trailing cells
-   are skipped (left as background). Lone base = single dot.
-   Runs do not cross tile boundaries (v1).
+   are skipped (left as background). Lone dot = single dot.
+   Runs do not cross tile boundaries. A run of N dots occupies N char slots
+   but renders 1 cell + (N-1) blanks — for solid fills use the finals.
 
    WHY COMBINING CAN FAIL (checklist):
      1. Patch pasted but page reloaded afterwards (paste again after load).
-     2. Run crosses a tile edge (16-char boundary) — v1 stops at edges.
-        Keep runs inside one tile row.
-     3. A space / other char splits the run.
-     4. Old brailleoctant U+1BF60..U+1BF7D art cached — hard-refresh (Ctrl+F5).
-     5. ansiBlockFill off or font missing — v2 draws singles directly too.
+     2. Run crosses a tile edge (16-char boundary) — keep runs in one row.
+     3. A space / other char (or a final) splits the run.
+     4. Old art cached — hard-refresh (Ctrl+F5).
+     5. Typed 31/32 dots for a fill instead of one final — use /b48 FFFFFFFF.
 
    Install: paste whole file into devtools console, Enter.
-   Verify: console shows [d32], then run D32_diag() — expect ok:true.
-   Type: /b48 C0000000  (dots 1+2)
+   Verify: console shows d32 v3, then run D32_diag() — expect ok:true.
+   Type: /b48 C0000000 (dots 1+2) | /b48 FFFFFFFE | /b48 FFFFFFFF
    ============================================================================ */
 (function () {
   var D32_START = 0x1BF60;
   var D32_END = 0x1BF7F;
+  var FINAL_ALMOST = 0x1BF80; // 0xFFFFFFFE
+  var FINAL_FULL = 0x1BF81;   // 0xFFFFFFFF
   var ROWS = 8, COLS = 4;
 
   function isD32(cp) { return typeof cp === "number" && cp >= D32_START && cp <= D32_END; }
+  function isFinal(cp) { return cp === FINAL_ALMOST || cp === FINAL_FULL; }
+  function isD32orFinal(cp) { return isD32(cp) || isFinal(cp); }
   function bitForCp(cp) { return (0x80000000 >>> (cp - D32_START)) >>> 0; }
+  function finalMask(cp) {
+    if (cp === FINAL_FULL) return 0xFFFFFFFF >>> 0;
+    if (cp === FINAL_ALMOST) return 0xFFFFFFFE >>> 0;
+    return null;
+  }
 
   function drawD32Mask(ctx, x, y, w, h, mask) {
     mask = mask >>> 0;
@@ -15869,11 +15885,14 @@ document.body.appendChild(twstyle);
     for (var ch of str) {
       var cp = ch.codePointAt(0);
       if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0;
+      else if (isFinal(cp)) m = (m | finalMask(cp)) >>> 0;
     }
     return m >>> 0;
   }
   function stringFromMask(mask) {
     mask = mask >>> 0;
+    if (mask === 0xFFFFFFFF) return String.fromCodePoint(FINAL_FULL);
+    if (mask === 0xFFFFFFFE) return String.fromCodePoint(FINAL_ALMOST);
     var s = "";
     for (var i = 0; i < 32; i++) {
       if ((mask >>> (31 - i)) & 1) s += String.fromCodePoint(D32_START + i);
@@ -15884,6 +15903,7 @@ document.body.appendChild(twstyle);
     mask = mask >>> 0;
     if (mask === 0) return "Block Dotriacontant-Blank";
     if (mask === 0xFFFFFFFF) return "Block Dotriacontant-Full";
+    if (mask === 0xFFFFFFFE) return "Block Dotriacontant-Full-Bit0-Missing";
     var n = "";
     for (var i = 0; i < 32; i++) if ((mask >>> (31 - i)) & 1) n += String(i + 1);
     return "Block Dotriacontant-" + n;
@@ -15898,7 +15918,6 @@ document.body.appendChild(twstyle);
     return 16;
   }
   function tileChars(tile) {
-    // returns code-point-aware array of the tile's chars
     if (!tile || tile.content == null) return null;
     if (Array.isArray(tile.content)) return tile.content;
     if (typeof tile.content === "string") {
@@ -15915,7 +15934,6 @@ document.body.appendChild(twstyle);
       var arr = tileChars(t);
       if (!arr) return null;
       var tileC = getTileC();
-      // if array length disagrees, derive row width
       if (arr.length && (arr.length % tileC !== 0)) {
         var tR = window.tileR || 8;
         if (tR && arr.length % tR === 0) tileC = arr.length / tR;
@@ -15932,7 +15950,7 @@ document.body.appendChild(twstyle);
       ch = getTileContentChar(tileX, tileY, s - 1, charY);
       if (!ch) break;
       cp = ch.codePointAt(0);
-      if (!isD32(cp)) break;
+      if (!isD32(cp)) break; // finals and everything else split runs
       s--;
     }
     guard = 0;
@@ -15958,31 +15976,37 @@ document.body.appendChild(twstyle);
     if (window.D32_DEBUG) { try { console.log.apply(console, ["[d32]"].concat([].slice.call(arguments))); } catch (e) {} }
   }
 
-  /* ---------- 1. drawBlockChar: singles ---------- */
+  /* ---------- 1. drawBlockChar: dots + finals ---------- */
   var origDraw = window.drawBlockChar;
   window.drawBlockChar = function (char_code, ctx, x, y, width, height) {
-    if (isD32(char_code)) {
-      try { drawD32Mask(ctx, x, y, width, height, bitForCp(char_code)); } catch (e) {}
-      return;
-    }
+    try {
+      if (isD32(char_code)) { drawD32Mask(ctx, x, y, width, height, bitForCp(char_code)); return; }
+      if (char_code === FINAL_FULL) { drawD32Mask(ctx, x, y, width, height, 0xFFFFFFFF); return; }
+      if (char_code === FINAL_ALMOST) { drawD32Mask(ctx, x, y, width, height, 0xFFFFFFFE); return; }
+    } catch (e) {}
     if (typeof origDraw === "function") return origDraw.apply(this, arguments);
   };
 
   /* ---------- 2. isValidSpecialSymbol ---------- */
   var origValid = window.isValidSpecialSymbol;
   window.isValidSpecialSymbol = function (char_code) {
-    if (isD32(char_code)) return true;
+    if (isD32orFinal(char_code)) return true;
     if (typeof origValid === "function") { try { return origValid(char_code); } catch (e) {} }
     return false;
   };
 
-  /* ---------- 3. combining core (shared by both hooks) ---------- */
+  /* ---------- 3. combining core ---------- */
   // returns: "combined" | "trailing" | null
   function handleD32(textRender, offX, offY, char, color, cellW, cellH, linkType, charX, charY, tileX, tileY, isOverflow) {
     var cCode = char ? char.codePointAt(0) : -1;
-    if (isOverflow || !isD32(cCode)) return null;
+    if (isOverflow) return null;
+    if (charCodeIsFinal(cCode)) {
+      textRender.fillStyle = fillFor(color, linkType);
+      drawD32Mask(textRender, offX, offY, cellW, cellH, finalMask(cCode));
+      return "combined";
+    }
+    if (!isD32(cCode)) return null;
     if (typeof charX !== "number" || typeof tileX !== "number") {
-      // no position info: draw single directly (robust fallback)
       textRender.fillStyle = fillFor(color, linkType);
       drawD32Mask(textRender, offX, offY, cellW, cellH, bitForCp(cCode));
       return "combined";
@@ -16001,11 +16025,11 @@ document.body.appendChild(twstyle);
       drawD32Mask(textRender, offX, offY, cellW, cellH, m);
       return "combined";
     }
-    // lone single: draw directly (does NOT depend on ansiBlockFill/font)
     textRender.fillStyle = fillFor(color, linkType);
     drawD32Mask(textRender, offX, offY, cellW, cellH, bitForCp(cCode));
     return "combined";
   }
+  function charCodeIsFinal(cp) { return cp === FINAL_FULL || cp === FINAL_ALMOST; }
   function hex8(m) { return "0x" + (m >>> 0).toString(16).toUpperCase().padStart(8, "0"); }
 
   /* ---------- 3a. wrap window.renderChar (retry until present) ---------- */
@@ -16034,8 +16058,7 @@ document.body.appendChild(twstyle);
   /* ---------- 3b. official hook (redundant path, same logic) ---------- */
   function d32Hook(charCode, ctx, tileX, tileY, charX, charY, offsetX, offsetY, width, height) {
     try {
-      if (!isD32(charCode)) return false;
-      // reconstruct char + color isn't available here; read tile + use default ink
+      if (!isD32orFinal(charCode)) return false;
       var ch = getTileContentChar(tileX, tileY, charX, charY);
       if (!ch) ch = String.fromCodePoint(charCode);
       var r = handleD32(ctx, offsetX, offsetY, ch, 0, width, height, null, charX, charY, tileX, tileY, false);
@@ -16062,11 +16085,11 @@ document.body.appendChild(twstyle);
     }
   } catch (e) {}
 
-  /* ---------- 4. /b48 ---------- */
+  /* ---------- 4. /b48 (finals-aware: full = 1 char) ---------- */
   function regB48() {
     try {
       if (window.w && w.chat && w.chat.registerCommand) {
-        try { w.chat.registerCommand("b48", b48fn, ["hex8"], "Type 4x8 dotriacontant run (e.g. C0000000 = dots 1+2)", "C0000000"); }
+        try { w.chat.registerCommand("b48", b48fn, ["hex8"], "Type 4x8 dotriacontant (dots or finals; FFFFFFFF=full in 1 char)", "C0000000"); }
         catch (e) {
           try { w.chat.registerCommand("b48", b48fn); } catch (e2) {}
         }
@@ -16084,7 +16107,7 @@ document.body.appendChild(twstyle);
     if (isNaN(val)) return;
     var seq = stringFromMask(val >>> 0);
     if (!seq) { dbg("b48: blank mask, nothing typed"); return; }
-    dbg("b48", hex8(val >>> 0), "typing", seq.length, "chars");
+    dbg("b48", hex8(val >>> 0), "typing", seq.length, "char(s)");
     for (var ch of seq) {
       try { w.typeChar(ch); } catch (e) { try { w.writeChar && w.writeChar(ch); } catch (e2) {} break; }
     }
@@ -16093,8 +16116,8 @@ document.body.appendChild(twstyle);
 
   /* ---------- 5. diag + helpers ---------- */
   window.DotriacontantOWOT = {
-    START: D32_START, END: D32_END,
-    isD32: isD32, bitForCp: bitForCp, drawD32Mask: drawD32Mask,
+    START: D32_START, END: D32_END, FINAL_ALMOST: FINAL_ALMOST, FINAL_FULL: FINAL_FULL,
+    isD32: isD32, isFinal: isFinal, bitForCp: bitForCp, drawD32Mask: drawD32Mask,
     maskFromString: maskFromString, stringFromMask: stringFromMask, nameFromMask: nameFromMask,
     runBounds: runBounds, handleD32: handleD32
   };
@@ -16103,11 +16126,13 @@ document.body.appendChild(twstyle);
     try {
       out.hasDraw = typeof window.drawBlockChar === "function";
       out.hasValid = typeof window.isValidSpecialSymbol === "function";
-      out.validSample = (function () { try { return window.isValidSpecialSymbol(0x1BF60) === true; } catch (e) { return false; } })();
+      out.validDot = (function () { try { return window.isValidSpecialSymbol(0x1BF60) === true; } catch (e) { return false; } })();
+      out.validFinal = (function () { try { return window.isValidSpecialSymbol(0x1BF81) === true; } catch (e) { return false; } })();
       out.hasRender = typeof window.renderChar === "function";
       out.renderPatched = !!(window.renderChar && window.renderChar.__d32patched);
+      out.fullIsOneChar = stringFromMask(0xFFFFFFFF) === String.fromCodePoint(FINAL_FULL);
+      out.almostIsOneChar = stringFromMask(0xFFFFFFFE) === String.fromCodePoint(FINAL_ALMOST);
       out.tileC = getTileC();
-      // self-test: fake tile with run 1+2
       var c60 = String.fromCodePoint(0x1BF60), c61 = String.fromCodePoint(0x1BF61);
       var keepTile = window.Tile, keepC = window.tileC;
       window.tileC = 16;
@@ -16116,7 +16141,9 @@ document.body.appendChild(twstyle);
       out.selfRunLen = b.e - b.s + 1;
       window.Tile = keepTile; window.tileC = keepC;
       if (out.selfRunLen !== 2) { out.ok = false; out.reasons.push("self-test run len=" + out.selfRunLen + " (want 2)"); }
-      if (!out.validSample) { out.ok = false; out.reasons.push("isValidSpecialSymbol(0x1BF60) is not true"); }
+      if (!out.validDot) { out.ok = false; out.reasons.push("isValidSpecialSymbol(0x1BF60) is not true"); }
+      if (!out.validFinal) { out.ok = false; out.reasons.push("isValidSpecialSymbol(0x1BF81) is not true"); }
+      if (!out.fullIsOneChar) { out.ok = false; out.reasons.push("FFFFFFFF is not 1 char"); }
       if (!out.renderPatched) { out.ok = false; out.reasons.push("renderChar not patched yet (wait 5s / repaste after load)"); }
     } catch (e) { out.ok = false; out.reasons.push("diag threw: " + e); }
     return out;
@@ -16127,8 +16154,6 @@ document.body.appendChild(twstyle);
     if (window.w && typeof w.redraw === "function") w.redraw();
   } catch (e) {}
 
-  console.log("[d32] v2 loaded. Singles U+1BF60..U+1BF7F + combined runs. Try /b48 C0000000 (Block Dotriacontant-12). Run D32_diag() to verify.");
+  console.log("[d32] v3 loaded. Dots U+1BF60..U+1BF7F + finals U+1BF80(FE)/U+1BF81(FF). Try /b48 FFFFFFFF (full, 1 char). Run D32_diag().");
 })();
-
-
 </script>
