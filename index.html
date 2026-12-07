@@ -15817,3 +15817,217 @@ document.body.appendChild(twstyle);
 
 })();
 </script>
+<script>
+	/* ============================================================================
+   Dotriacontant 4x8 patch for Our World of Text / brailleoctant.com
+   ----------------------------------------------------------------------------
+   Single-dot base characters (32):
+     index i (0..31)  <->  bit (0x80000000 >>> i)  <->  U+1BF60 + i
+     grid is row-major 8 rows x 4 cols: index = r*4 + c
+       i=0  U+1BF60  0x80000000  r0 c0 (top-left)
+       i=1  U+1BF61  0x40000000  r0 c1
+       ...
+       i=31 U+1BF7F  0x00000001  r7 c3 (bottom-right)
+   Example: U+1BF60 + U+1BF61 = 0xC0000000 = Block Dotriacontant-12
+
+   Combined rendering (ligature):
+     A run of 2+ consecutive base chars in the same tile row is rendered as
+     ONE combined 4x8 cell (bitwise OR) in the first cell of the run.
+     Trailing cells of the run are skipped (left as background).
+     A lone base char renders as its single dot.
+     Runs do not cross tile boundaries in v1.
+
+   Install: paste this whole file into the browser console on
+   https://ourworldoftext.com or https://brejeira21.github.io/brailleoctant.com/
+   and press Enter. Then type with /b48 C0000000 etc.
+   ============================================================================ */
+(function () {
+  const D32_START = 0x1BF60;
+  const D32_END = 0x1BF7F;
+  const ROWS = 8;
+  const COLS = 4;
+
+  function isD32(cp) { return cp >= D32_START && cp <= D32_END; }
+  function bitForCp(cp) { return (0x80000000 >>> (cp - D32_START)) >>> 0; }
+
+  function drawD32Mask(ctx, x, y, w, h, mask) {
+    mask = mask >>> 0;
+    const cw = w / COLS;
+    const ch = h / ROWS;
+    ctx.beginPath();
+    for (let i = 0; i < 32; i++) {
+      if ((mask >>> (31 - i)) & 1) {
+        const r = (i / COLS) | 0;
+        const c = i % COLS;
+        ctx.rect(x + c * cw, y + r * ch, cw, ch);
+      }
+    }
+    ctx.fill();
+  }
+
+  function maskFromString(str) {
+    let m = 0 >>> 0;
+    for (const ch of str) {
+      const cp = ch.codePointAt(0);
+      if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0;
+    }
+    return m >>> 0;
+  }
+
+  function stringFromMask(mask) {
+    mask = mask >>> 0;
+    let s = "";
+    for (let i = 0; i < 32; i++) {
+      if ((mask >>> (31 - i)) & 1) s += String.fromCodePoint(D32_START + i);
+    }
+    return s;
+  }
+
+  function nameFromMask(mask) {
+    mask = mask >>> 0;
+    if (mask === 0) return "Block Dotriacontant-Blank";
+    if (mask === 0xFFFFFFFF) return "Block Dotriacontant-Full";
+    let n = "";
+    for (let i = 0; i < 32; i++) {
+      if ((mask >>> (31 - i)) & 1) n += String(i + 1);
+    }
+    return "Block Dotriacontant-" + n;
+  }
+
+  /* ---- 1. drawBlockChar: single dots (also used as fallback) ---- */
+  const origDraw = window.drawBlockChar;
+  window.drawBlockChar = function (char_code, ctx, x, y, width, height) {
+    if (isD32(char_code)) {
+      drawD32Mask(ctx, x, y, width, height, bitForCp(char_code));
+      return;
+    }
+    if (typeof origDraw === "function") return origDraw.apply(this, arguments);
+  };
+
+  /* ---- 2. isValidSpecialSymbol ---- */
+  const origValid = window.isValidSpecialSymbol;
+  window.isValidSpecialSymbol = function (char_code) {
+    if (isD32(char_code)) return true;
+    try { return origValid(char_code); } catch (e) { return false; }
+  };
+
+  /* ---- 3. Combining ligature: patch renderChar ---- */
+  // renderChar(textRender, offX, offY, char, color, cellW, cellH,
+  //            prot, linkType, bgCell, charX, charY, tileX, tileY, isOverflow)
+  function getTileContentChar(tileX, tileY, cx, cy) {
+    try {
+      const t = window.Tile && window.Tile.get(tileX, tileY);
+      if (!t || !t.content) return null;
+      // tileC/tileR globals give row width; fall back to 16x8? use actual index math via content length scan
+      const tileC = window.tileC || 16;
+      const ch = t.content[cy * tileC + cx];
+      return (typeof ch === "string" && ch.length) ? ch : null;
+    } catch (e) { return null; }
+  }
+
+  function runBounds(tileX, tileY, charX, charY) {
+    const tileC = window.tileC || 16;
+    // scan left
+    let s = charX;
+    while (s - 1 >= 0) {
+      const ch = getTileContentChar(tileX, tileY, s - 1, charY);
+      if (!ch) break;
+      const cp = ch.codePointAt(0);
+      if (!isD32(cp)) break;
+      s--;
+    }
+    // scan right
+    let e = charX;
+    while (e + 1 < tileC) {
+      const ch = getTileContentChar(tileX, tileY, e + 1, charY);
+      if (!ch) break;
+      const cp = ch.codePointAt(0);
+      if (!isD32(cp)) break;
+      e++;
+    }
+    return { s, e };
+  }
+
+  if (typeof window.renderChar === "function" && !window.renderChar.__d32patched) {
+    const origRenderChar = window.renderChar;
+    window.renderChar = function (textRender, offX, offY, char, color, cellW, cellH, prot, linkType, bgCell, charX, charY, tileX, tileY, isOverflow) {
+      try {
+        const cCode = char ? char.codePointAt(0) : -1;
+        if (!isOverflow && isD32(cCode) && typeof charX === "number" && typeof tileX === "number") {
+          const b = runBounds(tileX, tileY, charX, charY);
+          const len = b.e - b.s + 1;
+          if (len >= 2) {
+            if (charX !== b.s) {
+              // trailing cell of a combined run: skip (leave background)
+              return true;
+            }
+            // first cell: OR the whole run and draw as one cell
+            let m = 0 >>> 0;
+            for (let x = b.s; x <= b.e; x++) {
+              const ch = (x === charX) ? char : getTileContentChar(tileX, tileY, x, charY);
+              if (ch) {
+                const cp = ch.codePointAt(0);
+                if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0;
+              }
+            }
+            // replicate renderChar color logic
+            const styles = window.styles || {};
+            let fill = styles.text || "#000";
+            try {
+              const colorsEnabled = window.colorsEnabled;
+              const colorizeLinks = window.colorizeLinks;
+              if (color === 0 || !colorsEnabled || (linkType && !colorizeLinks)) {
+                const tco = window.textColorOverride;
+                if (tco) {
+                  // keep default linkColor path simple
+                }
+                fill = styles.text || "#000";
+              } else {
+                fill = "rgb(" + ((color >> 16) & 255) + "," + ((color >> 8) & 255) + "," + (color & 255) + ")";
+              }
+            } catch (e) { /* use default */ }
+            textRender.fillStyle = fill;
+            drawD32Mask(textRender, offX, offY, cellW, cellH, m);
+            return true;
+          }
+          // len==1 falls through to single-dot draw via original path
+        }
+      } catch (e) { /* fall through */ }
+      return origRenderChar.apply(this, arguments);
+    };
+    window.renderChar.__d32patched = true;
+  }
+
+  /* ---- 4. Chat command /b48 ---- */
+  try {
+    if (window.w && w.chat && w.chat.registerCommand) {
+      w.chat.registerCommand("b48", function (args) {
+        const input = (args && args[0]) || "";
+        if (!input) return;
+        // allow 1..8 hex digits (up to 0xFFFFFFFF)
+        const clean = String(input).replace(/^0x/i, "");
+        const val = parseInt(clean, 16);
+        if (isNaN(val) || val < 0 || val > 0xFFFFFFFF) return;
+        const seq = stringFromMask(val >>> 0);
+        if (!seq) return;
+        for (const ch of seq) w.typeChar(ch);
+      }, ["hex8"], "Type 4x8 dotriacontant run (e.g. C0000000 = dots 1+2)", "C0000000");
+    }
+  } catch (e) {}
+
+  /* ---- 5. Helpers exposed for console use ---- */
+  window.DotriacontantOWOT = {
+    START: D32_START, END: D32_END,
+    isD32, bitForCp, drawD32Mask,
+    maskFromString, stringFromMask, nameFromMask,
+  };
+
+  try {
+    if (typeof bufferLargeChars !== "undefined") bufferLargeChars = false;
+    if (window.w && typeof w.redraw === "function") w.redraw();
+  } catch (e) {}
+
+  console.log("[d32] 4x8 dotriacontant patch loaded. Singles U+1BF60..U+1BF7F + combined runs. Try /b48 C0000000 (dots 1+2 = Block Dotriacontant-12).");
+})();
+
+</script>
