@@ -15818,47 +15818,46 @@ document.body.appendChild(twstyle);
 })();
 </script>
 <script>
-	/* ============================================================================
-   Dotriacontant 4x8 patch for Our World of Text / brailleoctant.com
+/* ============================================================================
+   Dotriacontant 4x8 patch for Our World of Text / brailleoctant.com — v2
    ----------------------------------------------------------------------------
-   Single-dot base characters (32):
-     index i (0..31)  <->  bit (0x80000000 >>> i)  <->  U+1BF60 + i
-     grid is row-major 8 rows x 4 cols: index = r*4 + c
-       i=0  U+1BF60  0x80000000  r0 c0 (top-left)
-       i=1  U+1BF61  0x40000000  r0 c1
-       ...
-       i=31 U+1BF7F  0x00000001  r7 c3 (bottom-right)
+   Singles: index i 0..31 <-> bit (0x80000000 >>> i) <-> U+1BF60 + i
+   grid row-major 8x4: i = r*4 + c
+     U+1BF60 = 0x80000000 r0c0 … U+1BF7F = 0x00000001 r7c3
    Example: U+1BF60 + U+1BF61 = 0xC0000000 = Block Dotriacontant-12
 
-   Combined rendering (ligature):
-     A run of 2+ consecutive base chars in the same tile row is rendered as
-     ONE combined 4x8 cell (bitwise OR) in the first cell of the run.
-     Trailing cells of the run are skipped (left as background).
-     A lone base char renders as its single dot.
-     Runs do not cross tile boundaries in v1.
+   Combining: a run of 2+ consecutive base chars in ONE tile row renders as
+   ONE combined cell (bitwise OR) in the run's first cell; trailing cells
+   are skipped (left as background). Lone base = single dot.
+   Runs do not cross tile boundaries (v1).
 
-   Install: paste this whole file into the browser console on
-   https://ourworldoftext.com or https://brejeira21.github.io/brailleoctant.com/
-   and press Enter. Then type with /b48 C0000000 etc.
+   WHY COMBINING CAN FAIL (checklist):
+     1. Patch pasted but page reloaded afterwards (paste again after load).
+     2. Run crosses a tile edge (16-char boundary) — v1 stops at edges.
+        Keep runs inside one tile row.
+     3. A space / other char splits the run.
+     4. Old brailleoctant U+1BF60..U+1BF7D art cached — hard-refresh (Ctrl+F5).
+     5. ansiBlockFill off or font missing — v2 draws singles directly too.
+
+   Install: paste whole file into devtools console, Enter.
+   Verify: console shows [d32], then run D32_diag() — expect ok:true.
+   Type: /b48 C0000000  (dots 1+2)
    ============================================================================ */
 (function () {
-  const D32_START = 0x1BF60;
-  const D32_END = 0x1BF7F;
-  const ROWS = 8;
-  const COLS = 4;
+  var D32_START = 0x1BF60;
+  var D32_END = 0x1BF7F;
+  var ROWS = 8, COLS = 4;
 
-  function isD32(cp) { return cp >= D32_START && cp <= D32_END; }
+  function isD32(cp) { return typeof cp === "number" && cp >= D32_START && cp <= D32_END; }
   function bitForCp(cp) { return (0x80000000 >>> (cp - D32_START)) >>> 0; }
 
   function drawD32Mask(ctx, x, y, w, h, mask) {
     mask = mask >>> 0;
-    const cw = w / COLS;
-    const ch = h / ROWS;
+    var cw = w / COLS, ch = h / ROWS;
     ctx.beginPath();
-    for (let i = 0; i < 32; i++) {
+    for (var i = 0; i < 32; i++) {
       if ((mask >>> (31 - i)) & 1) {
-        const r = (i / COLS) | 0;
-        const c = i % COLS;
+        var r = (i / COLS) | 0, c = i % COLS;
         ctx.rect(x + c * cw, y + r * ch, cw, ch);
       }
     }
@@ -15866,168 +15865,270 @@ document.body.appendChild(twstyle);
   }
 
   function maskFromString(str) {
-    let m = 0 >>> 0;
-    for (const ch of str) {
-      const cp = ch.codePointAt(0);
+    var m = 0 >>> 0;
+    for (var ch of str) {
+      var cp = ch.codePointAt(0);
       if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0;
     }
     return m >>> 0;
   }
-
   function stringFromMask(mask) {
     mask = mask >>> 0;
-    let s = "";
-    for (let i = 0; i < 32; i++) {
+    var s = "";
+    for (var i = 0; i < 32; i++) {
       if ((mask >>> (31 - i)) & 1) s += String.fromCodePoint(D32_START + i);
     }
     return s;
   }
-
   function nameFromMask(mask) {
     mask = mask >>> 0;
     if (mask === 0) return "Block Dotriacontant-Blank";
     if (mask === 0xFFFFFFFF) return "Block Dotriacontant-Full";
-    let n = "";
-    for (let i = 0; i < 32; i++) {
-      if ((mask >>> (31 - i)) & 1) n += String(i + 1);
-    }
+    var n = "";
+    for (var i = 0; i < 32; i++) if ((mask >>> (31 - i)) & 1) n += String(i + 1);
     return "Block Dotriacontant-" + n;
   }
 
-  /* ---- 1. drawBlockChar: single dots (also used as fallback) ---- */
-  const origDraw = window.drawBlockChar;
+  /* ---------- tile content access (array OR raw string) ---------- */
+  function getTileC() {
+    try {
+      var tc = window.tileC;
+      if (typeof tc === "number" && tc >= 8 && tc <= 64) return tc;
+    } catch (e) {}
+    return 16;
+  }
+  function tileChars(tile) {
+    // returns code-point-aware array of the tile's chars
+    if (!tile || tile.content == null) return null;
+    if (Array.isArray(tile.content)) return tile.content;
+    if (typeof tile.content === "string") {
+      try {
+        if (window.w && typeof w.splitTile === "function") return w.splitTile(tile.content);
+      } catch (e) {}
+      return Array.from(tile.content);
+    }
+    return null;
+  }
+  function getTileContentChar(tileX, tileY, cx, cy) {
+    try {
+      var t = window.Tile && window.Tile.get(tileX, tileY);
+      var arr = tileChars(t);
+      if (!arr) return null;
+      var tileC = getTileC();
+      // if array length disagrees, derive row width
+      if (arr.length && (arr.length % tileC !== 0)) {
+        var tR = window.tileR || 8;
+        if (tR && arr.length % tR === 0) tileC = arr.length / tR;
+        else return null;
+      }
+      var ch = arr[cy * tileC + cx];
+      return (typeof ch === "string" && ch.length) ? ch : null;
+    } catch (e) { return null; }
+  }
+  function runBounds(tileX, tileY, charX, charY) {
+    var tileC = getTileC();
+    var s = charX, e = charX, ch, cp, guard = 0;
+    while (s - 1 >= 0 && guard++ < 64) {
+      ch = getTileContentChar(tileX, tileY, s - 1, charY);
+      if (!ch) break;
+      cp = ch.codePointAt(0);
+      if (!isD32(cp)) break;
+      s--;
+    }
+    guard = 0;
+    while (e + 1 < tileC && guard++ < 64) {
+      ch = getTileContentChar(tileX, tileY, e + 1, charY);
+      if (!ch) break;
+      cp = ch.codePointAt(0);
+      if (!isD32(cp)) break;
+      e++;
+    }
+    return { s: s, e: e };
+  }
+  function fillFor(color, linkType) {
+    var styles = window.styles || {};
+    try {
+      var colorsEnabled = window.colorsEnabled;
+      var colorizeLinks = window.colorizeLinks;
+      if (color === 0 || !colorsEnabled || (linkType && !colorizeLinks)) return styles.text || "#000";
+      return "rgb(" + ((color >> 16) & 255) + "," + ((color >> 8) & 255) + "," + (color & 255) + ")";
+    } catch (e) { return (window.styles && window.styles.text) || "#000"; }
+  }
+  function dbg() {
+    if (window.D32_DEBUG) { try { console.log.apply(console, ["[d32]"].concat([].slice.call(arguments))); } catch (e) {} }
+  }
+
+  /* ---------- 1. drawBlockChar: singles ---------- */
+  var origDraw = window.drawBlockChar;
   window.drawBlockChar = function (char_code, ctx, x, y, width, height) {
     if (isD32(char_code)) {
-      drawD32Mask(ctx, x, y, width, height, bitForCp(char_code));
+      try { drawD32Mask(ctx, x, y, width, height, bitForCp(char_code)); } catch (e) {}
       return;
     }
     if (typeof origDraw === "function") return origDraw.apply(this, arguments);
   };
 
-  /* ---- 2. isValidSpecialSymbol ---- */
-  const origValid = window.isValidSpecialSymbol;
+  /* ---------- 2. isValidSpecialSymbol ---------- */
+  var origValid = window.isValidSpecialSymbol;
   window.isValidSpecialSymbol = function (char_code) {
     if (isD32(char_code)) return true;
-    try { return origValid(char_code); } catch (e) { return false; }
+    if (typeof origValid === "function") { try { return origValid(char_code); } catch (e) {} }
+    return false;
   };
 
-  /* ---- 3. Combining ligature: patch renderChar ---- */
-  // renderChar(textRender, offX, offY, char, color, cellW, cellH,
-  //            prot, linkType, bgCell, charX, charY, tileX, tileY, isOverflow)
-  function getTileContentChar(tileX, tileY, cx, cy) {
-    try {
-      const t = window.Tile && window.Tile.get(tileX, tileY);
-      if (!t || !t.content) return null;
-      // tileC/tileR globals give row width; fall back to 16x8? use actual index math via content length scan
-      const tileC = window.tileC || 16;
-      const ch = t.content[cy * tileC + cx];
-      return (typeof ch === "string" && ch.length) ? ch : null;
-    } catch (e) { return null; }
-  }
-
-  function runBounds(tileX, tileY, charX, charY) {
-    const tileC = window.tileC || 16;
-    // scan left
-    let s = charX;
-    while (s - 1 >= 0) {
-      const ch = getTileContentChar(tileX, tileY, s - 1, charY);
-      if (!ch) break;
-      const cp = ch.codePointAt(0);
-      if (!isD32(cp)) break;
-      s--;
+  /* ---------- 3. combining core (shared by both hooks) ---------- */
+  // returns: "combined" | "trailing" | null
+  function handleD32(textRender, offX, offY, char, color, cellW, cellH, linkType, charX, charY, tileX, tileY, isOverflow) {
+    var cCode = char ? char.codePointAt(0) : -1;
+    if (isOverflow || !isD32(cCode)) return null;
+    if (typeof charX !== "number" || typeof tileX !== "number") {
+      // no position info: draw single directly (robust fallback)
+      textRender.fillStyle = fillFor(color, linkType);
+      drawD32Mask(textRender, offX, offY, cellW, cellH, bitForCp(cCode));
+      return "combined";
     }
-    // scan right
-    let e = charX;
-    while (e + 1 < tileC) {
-      const ch = getTileContentChar(tileX, tileY, e + 1, charY);
-      if (!ch) break;
-      const cp = ch.codePointAt(0);
-      if (!isD32(cp)) break;
-      e++;
+    var b = runBounds(tileX, tileY, charX, charY);
+    var len = b.e - b.s + 1;
+    if (len >= 2) {
+      if (charX !== b.s) { dbg("trailing skip", tileX, tileY, charX, charY); return "trailing"; }
+      var m = 0 >>> 0;
+      for (var x = b.s; x <= b.e; x++) {
+        var ch = (x === charX) ? char : getTileContentChar(tileX, tileY, x, charY);
+        if (ch) { var cp = ch.codePointAt(0); if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0; }
+      }
+      dbg("combined", hex8(m), "len", len, "at", tileX, tileY, charX, charY);
+      textRender.fillStyle = fillFor(color, linkType);
+      drawD32Mask(textRender, offX, offY, cellW, cellH, m);
+      return "combined";
     }
-    return { s, e };
+    // lone single: draw directly (does NOT depend on ansiBlockFill/font)
+    textRender.fillStyle = fillFor(color, linkType);
+    drawD32Mask(textRender, offX, offY, cellW, cellH, bitForCp(cCode));
+    return "combined";
   }
+  function hex8(m) { return "0x" + (m >>> 0).toString(16).toUpperCase().padStart(8, "0"); }
 
-  if (typeof window.renderChar === "function" && !window.renderChar.__d32patched) {
-    const origRenderChar = window.renderChar;
+  /* ---------- 3a. wrap window.renderChar (retry until present) ---------- */
+  var renderAttempts = 0;
+  function tryWrapRenderChar() {
+    renderAttempts++;
+    if (typeof window.renderChar !== "function") {
+      if (renderAttempts < 20) setTimeout(tryWrapRenderChar, 500);
+      else console.warn("[d32] window.renderChar never appeared; hook-only mode.");
+      return;
+    }
+    if (window.renderChar.__d32patched) return;
+    var origRenderChar = window.renderChar;
     window.renderChar = function (textRender, offX, offY, char, color, cellW, cellH, prot, linkType, bgCell, charX, charY, tileX, tileY, isOverflow) {
       try {
-        const cCode = char ? char.codePointAt(0) : -1;
-        if (!isOverflow && isD32(cCode) && typeof charX === "number" && typeof tileX === "number") {
-          const b = runBounds(tileX, tileY, charX, charY);
-          const len = b.e - b.s + 1;
-          if (len >= 2) {
-            if (charX !== b.s) {
-              // trailing cell of a combined run: skip (leave background)
-              return true;
-            }
-            // first cell: OR the whole run and draw as one cell
-            let m = 0 >>> 0;
-            for (let x = b.s; x <= b.e; x++) {
-              const ch = (x === charX) ? char : getTileContentChar(tileX, tileY, x, charY);
-              if (ch) {
-                const cp = ch.codePointAt(0);
-                if (isD32(cp)) m = (m | bitForCp(cp)) >>> 0;
-              }
-            }
-            // replicate renderChar color logic
-            const styles = window.styles || {};
-            let fill = styles.text || "#000";
-            try {
-              const colorsEnabled = window.colorsEnabled;
-              const colorizeLinks = window.colorizeLinks;
-              if (color === 0 || !colorsEnabled || (linkType && !colorizeLinks)) {
-                const tco = window.textColorOverride;
-                if (tco) {
-                  // keep default linkColor path simple
-                }
-                fill = styles.text || "#000";
-              } else {
-                fill = "rgb(" + ((color >> 16) & 255) + "," + ((color >> 8) & 255) + "," + (color & 255) + ")";
-              }
-            } catch (e) { /* use default */ }
-            textRender.fillStyle = fill;
-            drawD32Mask(textRender, offX, offY, cellW, cellH, m);
-            return true;
-          }
-          // len==1 falls through to single-dot draw via original path
-        }
-      } catch (e) { /* fall through */ }
+        var r = handleD32(textRender, offX, offY, char, color, cellW, cellH, linkType, charX, charY, tileX, tileY, isOverflow);
+        if (r === "combined" || r === "trailing") return true;
+      } catch (e) { dbg("wrap err", e); }
       return origRenderChar.apply(this, arguments);
     };
     window.renderChar.__d32patched = true;
+    dbg("renderChar wrapped");
   }
+  tryWrapRenderChar();
 
-  /* ---- 4. Chat command /b48 ---- */
+  /* ---------- 3b. official hook (redundant path, same logic) ---------- */
+  function d32Hook(charCode, ctx, tileX, tileY, charX, charY, offsetX, offsetY, width, height) {
+    try {
+      if (!isD32(charCode)) return false;
+      // reconstruct char + color isn't available here; read tile + use default ink
+      var ch = getTileContentChar(tileX, tileY, charX, charY);
+      if (!ch) ch = String.fromCodePoint(charCode);
+      var r = handleD32(ctx, offsetX, offsetY, ch, 0, width, height, null, charX, charY, tileX, tileY, false);
+      return r === "combined" || r === "trailing";
+    } catch (e) { return false; }
+  }
   try {
-    if (window.w && w.chat && w.chat.registerCommand) {
-      w.chat.registerCommand("b48", function (args) {
-        const input = (args && args[0]) || "";
-        if (!input) return;
-        // allow 1..8 hex digits (up to 0xFFFFFFFF)
-        const clean = String(input).replace(/^0x/i, "");
-        const val = parseInt(clean, 16);
-        if (isNaN(val) || val < 0 || val > 0xFFFFFFFF) return;
-        const seq = stringFromMask(val >>> 0);
-        if (!seq) return;
-        for (const ch of seq) w.typeChar(ch);
-      }, ["hex8"], "Type 4x8 dotriacontant run (e.g. C0000000 = dots 1+2)", "C0000000");
+    if (window.w && typeof w.registerHook === "function") {
+      w.registerHook("renderchar", d32Hook);
+      dbg("renderchar hook registered");
+    } else {
+      var tries = 0;
+      var iv = setInterval(function () {
+        tries++;
+        try {
+          if (window.w && typeof w.registerHook === "function") {
+            w.registerHook("renderchar", d32Hook);
+            clearInterval(iv);
+            dbg("renderchar hook registered (delayed)");
+          }
+        } catch (e) {}
+        if (tries > 20) clearInterval(iv);
+      }, 500);
     }
   } catch (e) {}
 
-  /* ---- 5. Helpers exposed for console use ---- */
+  /* ---------- 4. /b48 ---------- */
+  function regB48() {
+    try {
+      if (window.w && w.chat && w.chat.registerCommand) {
+        try { w.chat.registerCommand("b48", b48fn, ["hex8"], "Type 4x8 dotriacontant run (e.g. C0000000 = dots 1+2)", "C0000000"); }
+        catch (e) {
+          try { w.chat.registerCommand("b48", b48fn); } catch (e2) {}
+        }
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function b48fn(args) {
+    var input = (args && args[0]) || "";
+    if (!input) return;
+    var clean = String(input).replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]{1,8}$/.test(clean)) return;
+    var val = parseInt(clean, 16);
+    if (isNaN(val)) return;
+    var seq = stringFromMask(val >>> 0);
+    if (!seq) { dbg("b48: blank mask, nothing typed"); return; }
+    dbg("b48", hex8(val >>> 0), "typing", seq.length, "chars");
+    for (var ch of seq) {
+      try { w.typeChar(ch); } catch (e) { try { w.writeChar && w.writeChar(ch); } catch (e2) {} break; }
+    }
+  }
+  if (!regB48()) { var t = 0; var iv2 = setInterval(function () { t++; if (regB48() || t > 20) clearInterval(iv2); }, 500); }
+
+  /* ---------- 5. diag + helpers ---------- */
   window.DotriacontantOWOT = {
     START: D32_START, END: D32_END,
-    isD32, bitForCp, drawD32Mask,
-    maskFromString, stringFromMask, nameFromMask,
+    isD32: isD32, bitForCp: bitForCp, drawD32Mask: drawD32Mask,
+    maskFromString: maskFromString, stringFromMask: stringFromMask, nameFromMask: nameFromMask,
+    runBounds: runBounds, handleD32: handleD32
+  };
+  window.D32_diag = function () {
+    var out = { ok: true, reasons: [] };
+    try {
+      out.hasDraw = typeof window.drawBlockChar === "function";
+      out.hasValid = typeof window.isValidSpecialSymbol === "function";
+      out.validSample = (function () { try { return window.isValidSpecialSymbol(0x1BF60) === true; } catch (e) { return false; } })();
+      out.hasRender = typeof window.renderChar === "function";
+      out.renderPatched = !!(window.renderChar && window.renderChar.__d32patched);
+      out.tileC = getTileC();
+      // self-test: fake tile with run 1+2
+      var c60 = String.fromCodePoint(0x1BF60), c61 = String.fromCodePoint(0x1BF61);
+      var keepTile = window.Tile, keepC = window.tileC;
+      window.tileC = 16;
+      window.Tile = { get: function () { var a = new Array(128).fill(" "); a[2 * 16 + 5] = c60; a[2 * 16 + 6] = c61; return { content: a }; } };
+      var b = runBounds(0, 0, 5, 2);
+      out.selfRunLen = b.e - b.s + 1;
+      window.Tile = keepTile; window.tileC = keepC;
+      if (out.selfRunLen !== 2) { out.ok = false; out.reasons.push("self-test run len=" + out.selfRunLen + " (want 2)"); }
+      if (!out.validSample) { out.ok = false; out.reasons.push("isValidSpecialSymbol(0x1BF60) is not true"); }
+      if (!out.renderPatched) { out.ok = false; out.reasons.push("renderChar not patched yet (wait 5s / repaste after load)"); }
+    } catch (e) { out.ok = false; out.reasons.push("diag threw: " + e); }
+    return out;
   };
 
   try {
-    if (typeof bufferLargeChars !== "undefined") bufferLargeChars = false;
+    try { if (typeof bufferLargeChars !== "undefined") bufferLargeChars = false; } catch (e) { try { window.bufferLargeChars = false; } catch (e2) {} }
     if (window.w && typeof w.redraw === "function") w.redraw();
   } catch (e) {}
 
-  console.log("[d32] 4x8 dotriacontant patch loaded. Singles U+1BF60..U+1BF7F + combined runs. Try /b48 C0000000 (dots 1+2 = Block Dotriacontant-12).");
+  console.log("[d32] v2 loaded. Singles U+1BF60..U+1BF7F + combined runs. Try /b48 C0000000 (Block Dotriacontant-12). Run D32_diag() to verify.");
 })();
+
 
 </script>
